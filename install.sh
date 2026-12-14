@@ -10,6 +10,7 @@ TMP_DIR="${TMPDIR:-$PREFIX/tmp}"
 LOG_FILE="$TMP_DIR/st_install.log"
 > "$LOG_FILE"
 REPO_RAW="https://raw.githubusercontent.com/xueyuedinv/ST/main"
+MIRROR_FILE="$HOME/.st_mirrors.txt"
 
 echo -e "\n  ${C_T}🌊 SillyTavern${C_R} ${C_0}::${C_R} ${C_4}Termux 部署向导${C_R}"
 echo -e "  ${C_B}──────────────────────────────────────${C_R}"
@@ -33,7 +34,7 @@ run_task() {
   if [ $ret -eq 0 ]; then
     printf "\r  ${C_5}[✓]${C_R} ${C_2}%s${C_R} ${C_5}[%s]${C_R}          \n" "$msg" "$prog"
   else
-    printf "\r  ${C_8}[✗]${C_R} ${C_8}%s 异常 (日志: %s)${C_R}\n" "$msg" "$LOG_FILE"
+    printf "\r  ${C_8}[✗]${C_R} ${C_8}%s 异常${C_R}          \n" "$msg"
   fi
   return $ret
 }
@@ -41,27 +42,23 @@ run_task() {
 select_termux_repo() {
   local src_file="$PREFIX/etc/apt/sources.list"
   [ ! -w "$src_file" ] && return 0
-
   local mirrors=(
-    "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main|清华源 (TUNA)"
-    "https://mirrors.bfsu.edu.cn/termux/apt/termux-main|北外源 (BFSU)"
-    "https://mirrors.ustc.edu.cn/termux/apt/termux-main|中科大源 (USTC)"
-    "https://mirrors.aliyun.com/termux/apt/termux-main|阿里云源 (Aliyun)"
-    "https://packages-cf.termux.dev/apt/termux-main|官方全球节点 (CF)"
-    "https://packages.termux.dev/apt/termux-main|官方主源 (Termux)"
+    "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main|清华源"
+    "https://mirrors.bfsu.edu.cn/termux/apt/termux-main|北外源"
+    "https://mirrors.ustc.edu.cn/termux/apt/termux-main|中科大源"
+    "https://mirrors.aliyun.com/termux/apt/termux-main|阿里云源"
+    "https://packages-cf.termux.dev/apt/termux-main|官方CF节点"
+    "https://packages.termux.dev/apt/termux-main|官方主源"
   )
-
   for entry in "${mirrors[@]}"; do
-    local url="${entry%%|*}"
-    local name="${entry##*|}"
+    local url="${entry%%|*}" name="${entry##*|}"
     if curl -fsSLI --connect-timeout 3 --max-time 5 "${url}/dists/stable/InRelease" >/dev/null 2>&1; then
       echo "deb ${url} stable main" > "$src_file"
       echo "$name" > "$TMP_DIR/st_apt_node"
       return 0
     fi
   done
-  echo "保持默认源" > "$TMP_DIR/st_apt_node"
-  return 0
+  echo "默认源" > "$TMP_DIR/st_apt_node"
 }
 
 check_env() {
@@ -70,28 +67,25 @@ check_env() {
   for p in curl git nodejs tar procps; do
     command -v "$p" >/dev/null 2>&1 || missing+=("$p")
   done
-
   if [ ${#missing[@]} -eq 0 ]; then
-    echo "组件齐全 (已跳过更新)" > "$TMP_DIR/st_apt_node"
+    echo "组件齐全" > "$TMP_DIR/st_apt_node"
     return 0
   fi
-
   select_termux_repo
-  apt-get update -y -o Acquire::http::Timeout="8" -o Acquire::https::Timeout="8"
+  apt-get update -y -o Acquire::http::Timeout="10" -o Acquire::https::Timeout="10"
   apt-get install -y -o Dpkg::Options::="--force-confold" "${missing[@]}"
 }
-run_task "探针优选软件源并校准核心组件" "20%" check_env
+run_task "校准运行环境与核心组件" "20%" check_env
 echo -e "      ${C_0}└─ 环境源: ${C_4}$(cat "$TMP_DIR/st_apt_node" 2>/dev/null || echo 默认源)${C_R}"
 
 select_npm() {
   local npm_mirrors=(
-    "https://registry.npmmirror.com|国内镜像源 (npmmirror)"
-    "https://mirrors.cloud.tencent.com/npm/|腾讯云源 (Tencent)"
-    "https://registry.npmjs.org|官方直连源 (npmjs)"
+    "https://registry.npmmirror.com|国内镜像源"
+    "https://mirrors.cloud.tencent.com/npm/|腾讯云源"
+    "https://registry.npmjs.org|官方直连源"
   )
   for entry in "${npm_mirrors[@]}"; do
-    local url="${entry%%|*}"
-    local name="${entry##*|}"
+    local url="${entry%%|*}" name="${entry##*|}"
     if curl -fsSLI --connect-timeout 3 --max-time 5 "$url" >/dev/null 2>&1; then
       npm config set registry "$url"
       echo "$name" > "$TMP_DIR/st_npm_node"
@@ -99,52 +93,96 @@ select_npm() {
     fi
   done
   npm config set registry https://registry.npmmirror.com
-  echo "默认国内源" > "$TMP_DIR/st_npm_node"
+  echo "国内镜像源" > "$TMP_DIR/st_npm_node"
 }
-run_task "探测网络并优选依赖源" "40%" select_npm
+run_task "探测网络并优选依赖源" "35%" select_npm
 echo -e "      ${C_0}└─ 依赖源: ${C_4}$(cat "$TMP_DIR/st_npm_node" 2>/dev/null || echo 默认源)${C_R}"
 
-GIT_URLS=(
-  "https://ghfast.top/https://github.com/SillyTavern/SillyTavern.git"
-  "https://gh-proxy.com/https://github.com/SillyTavern/SillyTavern.git"
-  "https://mirror.ghproxy.com/https://github.com/SillyTavern/SillyTavern.git"
-  "https://ghproxy.net/https://github.com/SillyTavern/SillyTavern.git"
-  "https://github.com/SillyTavern/SillyTavern.git"
-)
+load_mirrors() {
+  local raw_candidates=(
+    "https://ghfast.top/${REPO_RAW}/mirrors.txt"
+    "https://gh-proxy.com/${REPO_RAW}/mirrors.txt"
+    "https://mirror.ghproxy.com/${REPO_RAW}/mirrors.txt"
+    "${REPO_RAW}/mirrors.txt"
+  )
+  for u in "${raw_candidates[@]}"; do
+    if curl -fsSL --connect-timeout 6 --max-time 10 "$u" -o "$MIRROR_FILE" && grep -qE "http|DIRECT" "$MIRROR_FILE"; then
+      return 0
+    fi
+  done
+  cat << 'MEOF' > "$MIRROR_FILE"
+https://ghfast.top/
+https://gh-proxy.com/
+https://ghproxy.net/
+https://mirror.ghproxy.com/
+https://github.moeyy.xyz/
+DIRECT
+MEOF
+}
+run_task "同步最新镜像节点列表" "45%" load_mirrors
 
 ST_TARGET="$HOME/SillyTavern"
 [ -d "$ST_TARGET/.git" ] && MODE_STR="增量更新酒馆代码" || MODE_STR="全新拉取酒馆仓库"
 
-deploy_git() {
-  for url in "${GIT_URLS[@]}"; do
-    local node_name="${url%/https://github.com*}"
-    [ "$node_name" = "$url" ] && node_name="GitHub 官方直连"
-    if [ -d "$ST_TARGET/.git" ]; then
-      cd "$ST_TARGET" || return 1
-      local branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
-      [ -z "$branch" ] || [ "$branch" = "HEAD" ] && branch="release"
-      git remote set-url origin "$url"
-      if timeout 25 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 fetch --depth=25 origin "$branch"; then
-        git reset --hard FETCH_HEAD
-        echo "$node_name" > "$TMP_DIR/st_git_node"
-        return 0
-      fi
-    else
-      rm -rf "$ST_TARGET"
-      if timeout 45 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 clone --depth=1 "$url" "$ST_TARGET"; then
-        echo "$node_name" > "$TMP_DIR/st_git_node"
-        return 0
-      fi
+try_git_url() {
+  local url="$1" node_name="$2"
+  if [ -d "$ST_TARGET/.git" ]; then
+    cd "$ST_TARGET" || return 1
+    local branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+    [ -z "$branch" ] || [ "$branch" = "HEAD" ] && branch="release"
+    git remote set-url origin "$url"
+    if timeout 120 git -c http.sslVerify=false fetch --depth=25 origin "$branch"; then
+      git reset --hard FETCH_HEAD
+      echo "$node_name" > "$TMP_DIR/st_git_node"
+      return 0
     fi
-  done
+  else
+    rm -rf "$ST_TARGET"
+    if timeout 180 git -c http.sslVerify=false clone --depth=1 "$url" "$ST_TARGET"; then
+      echo "$node_name" > "$TMP_DIR/st_git_node"
+      return 0
+    fi
+  fi
   return 1
 }
 
-if ! run_task "优选国内外节点并${MODE_STR}" "65%" deploy_git; then
-  echo -e "\n  ${C_8}[!] 所有国内外节点均连接超时，请检查网络或切换代理后重试${C_R}"
-  echo -e "  ${C_0}最近错误摘要:${C_R}"
+deploy_git() {
+  while IFS= read -r line; do
+    line=$(echo "$line" | tr -d '\r' | xargs)
+    [ -z "$line" ] || [[ "$line" == \#* ]] && continue
+    local url node_name
+    if [ "$line" = "DIRECT" ]; then
+      url="https://github.com/SillyTavern/SillyTavern.git"
+      node_name="GitHub 官方直连"
+    else
+      local prefix="${line%/}/"
+      url="${prefix}https://github.com/SillyTavern/SillyTavern.git"
+      node_name="${prefix%/}"
+    fi
+    try_git_url "$url" "$node_name" && return 0
+  done < "$MIRROR_FILE"
+  return 1
+}
+
+if ! run_task "优选节点并${MODE_STR}" "65%" deploy_git; then
+  echo -e "\n  ${C_8}[!] 内置节点全部超时，最近错误摘要:${C_R}"
   tail -n 3 "$LOG_FILE" 2>/dev/null | sed 's/^/  /'
-  exit 1
+  echo -e "\n  ${C_3}可输入临时镜像前缀 (如 https://xxx/) 或本地代理 (如 http://127.0.0.1:7890)，直接回车退出:${C_R}"
+  read -p "  > " custom_in
+  if [ -z "$custom_in" ]; then exit 1; fi
+  manual_deploy() {
+    if [[ "$custom_in" =~ ^http://(127\.0\.0\.1|localhost) ]] || [[ "$custom_in" =~ ^socks5 ]]; then
+      export http_proxy="$custom_in" https_proxy="$custom_in"
+      try_git_url "https://github.com/SillyTavern/SillyTavern.git" "自定义代理"
+    else
+      local prefix="${custom_in%/}/"
+      try_git_url "${prefix}https://github.com/SillyTavern/SillyTavern.git" "自定义镜像"
+    fi
+  }
+  if ! run_task "使用自定义通道拉取仓库" "65%" manual_deploy; then
+    echo -e "  ${C_8}[!] 自定义通道仍然失败，请检查网络后重试${C_R}"
+    exit 1
+  fi
 fi
 echo -e "      ${C_0}└─ 命中节点: ${C_4}$(cat "$TMP_DIR/st_git_node" 2>/dev/null || echo 未知节点)${C_R}"
 
@@ -155,18 +193,16 @@ install_deps() {
 run_task "静默安装核心依赖" "85%" install_deps
 
 fetch_panel() {
-  local raw_urls=(
-    "https://ghfast.top/${REPO_RAW}/start.sh"
-    "https://gh-proxy.com/${REPO_RAW}/start.sh"
-    "https://mirror.ghproxy.com/${REPO_RAW}/start.sh"
-    "${REPO_RAW}/start.sh"
-  )
-  for u in "${raw_urls[@]}"; do
-    if curl -fsSL --connect-timeout 8 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
+  while IFS= read -r line; do
+    line=$(echo "$line" | tr -d '\r' | xargs)
+    [ -z "$line" ] || [[ "$line" == \#* ]] && continue
+    local u
+    [ "$line" = "DIRECT" ] && u="${REPO_RAW}/start.sh" || u="${line%/}/${REPO_RAW}/start.sh"
+    if curl -fsSL --connect-timeout 8 --max-time 15 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
       chmod +x ~/start.sh
       return 0
     fi
-  done
+  done < "$MIRROR_FILE"
   return 1
 }
 
