@@ -12,7 +12,7 @@ LOG_FILE="$TMP_DIR/st_install.log"
 REPO_RAW="https://raw.githubusercontent.com/xueyuedinv/ST/main"
 MIRROR_FILE="$HOME/.st_mirrors.txt"
 
-echo -e "\n  ${C_T}🌊 SillyTavern${C_R} ${C_0}::${C_R} ${C_4}Termux 部署向导${C_R}"
+echo -e "\n  ${C_T}🌊 SillyTavern${C_R} ${C_0}::${C_R} ${C_4}Termux 一键部署与自愈向导${C_R}"
 echo -e "  ${C_B}──────────────────────────────────────${C_R}"
 
 run_task() {
@@ -61,22 +61,49 @@ select_termux_repo() {
   echo "默认源" > "$TMP_DIR/st_apt_node"
 }
 
-check_env() {
+check_and_heal_env() {
   export DEBIAN_FRONTEND=noninteractive
   local missing=()
+  local need_heal=0
+
+  # 1. 检查组件是否存在
   for p in curl git nodejs tar procps; do
     command -v "$p" >/dev/null 2>&1 || missing+=("$p")
   done
+
+  # 2. 实际运行探活，捕获 libcrypto/libc++ 等动态库破损
   if [ ${#missing[@]} -eq 0 ]; then
-    echo "组件齐全" > "$TMP_DIR/st_apt_node"
+    if ! git --version >/dev/null 2>&1 || ! node -v >/dev/null 2>&1 || ! curl --version >/dev/null 2>&1; then
+      need_heal=1
+    fi
+  else
+    need_heal=1
+  fi
+
+  if [ $need_heal -eq 0 ]; then
+    echo "组件健康 (跳过升级)" > "$TMP_DIR/st_apt_node"
     return 0
   fi
+
   select_termux_repo
+  dpkg --configure -a || true
   apt-get update -y -o Acquire::http::Timeout="10" -o Acquire::https::Timeout="10"
-  apt-get install -y -o Dpkg::Options::="--force-confold" "${missing[@]}"
+  # 全量升级底层库以彻底修复动态链接库不匹配
+  apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+  if [ ${#missing[@]} -gt 0 ]; then
+    apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" "${missing[@]}"
+  fi
+
+  # 二次复检
+  git --version >/dev/null 2>&1 && node -v >/dev/null 2>&1
 }
-run_task "校准运行环境与核心组件" "20%" check_env
-echo -e "      ${C_0}└─ 环境源: ${C_4}$(cat "$TMP_DIR/st_apt_node" 2>/dev/null || echo 默认源)${C_R}"
+
+if ! run_task "深度体检与自动修复底层运行环境" "20%" check_and_heal_env; then
+  echo -e "\n  ${C_8}[!] 环境自愈失败，最近错误摘要:${C_R}"
+  tail -n 3 "$LOG_FILE" 2>/dev/null | sed 's/^/  /'
+  exit 1
+fi
+echo -e "      ${C_0}└─ 环境状态: ${C_4}$(cat "$TMP_DIR/st_apt_node" 2>/dev/null || echo 默认源)${C_R}"
 
 select_npm() {
   local npm_mirrors=(
@@ -113,9 +140,12 @@ load_mirrors() {
   cat << 'MEOF' > "$MIRROR_FILE"
 https://ghfast.top/
 https://gh-proxy.com/
+https://gh-proxy.net/
 https://ghproxy.net/
-https://mirror.ghproxy.com/
+https://gh.llkk.cc/
+https://gh.ddlc.top/
 https://github.moeyy.xyz/
+https://mirror.ghproxy.com/
 DIRECT
 MEOF
 }
