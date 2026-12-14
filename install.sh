@@ -1,9 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 clear
-C_B="\033[38;5;180m"; C_T="\033[38;5;224m"; C_2="\033[38;5;187m"
-C_3="\033[38;5;222m"; C_4="\033[38;5;152m"; C_5="\033[38;5;149m"
-C_8="\033[38;5;203m"; C_0="\033[38;5;245m"; C_R="\033[0m"
+C_B="\033[38;5;31m"; C_T="\033[38;5;117m"; C_2="\033[38;5;110m"
+C_3="\033[38;5;153m"; C_4="\033[38;5;74m"; C_5="\033[38;5;44m"
+C_8="\033[38;5;203m"; C_0="\033[38;5;67m"; C_R="\033[0m"
 
 LOG_FILE="/tmp/st_install.log"
 > "$LOG_FILE"
@@ -38,25 +38,31 @@ run_task() {
 }
 
 check_env() {
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y
-  apt-get upgrade -y -o Dpkg::Options::="--force-confold"
-  for pkg in git nodejs curl tar procps; do
-    command -v "$pkg" >/dev/null 2>&1 || apt-get install -y "$pkg"
-  done
+  if command -v pkg >/dev/null 2>&1; then
+    for p in curl git nodejs tar procps; do
+      command -v "$p" >/dev/null 2>&1 || pkg install -y "$p"
+    done
+  else
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y
+    apt-get upgrade -y -o Dpkg::Options::="--force-confold"
+    for p in curl git nodejs tar procps; do
+      command -v "$p" >/dev/null 2>&1 || apt-get install -y "$p"
+    done
+  fi
 }
-run_task "正在校准 Termux 运行环境与核心组件" "20%" check_env
+run_task "正在校准运行环境与核心组件" "20%" check_env
 
 select_npm() {
   if curl -sI --connect-timeout 3 https://registry.npmmirror.com >/dev/null; then
     npm config set registry https://registry.npmmirror.com
-    echo "国内镜像源 (npmmirror)" > /tmp/st_npm_node
+    echo "国内镜像源" > /tmp/st_npm_node
   else
     npm config set registry https://registry.npmjs.org
-    echo "官方直连源 (npmjs)" > /tmp/st_npm_node
+    echo "官方直连源" > /tmp/st_npm_node
   fi
 }
-run_task "正在探测网络环境并优选依赖源" "40%" select_npm
+run_task "正在探测网络代理并优选依赖源" "40%" select_npm
 echo -e "      ${C_0}└─ 已挂载依赖源: ${C_4}$(cat /tmp/st_npm_node 2>/dev/null || echo 默认源)${C_R}"
 
 GIT_URLS=(
@@ -68,7 +74,7 @@ GIT_URLS=(
 )
 
 ST_TARGET="$HOME/SillyTavern"
-[ -d "$ST_TARGET/.git" ] && MODE_STR="增量更新酒馆代码 (保留个人数据)" || MODE_STR="全新拉取酒馆核心仓库"
+[ -d "$ST_TARGET/.git" ] && MODE_STR="增量更新酒馆代码" || MODE_STR="全新拉取酒馆仓库"
 
 deploy_git() {
   for url in "${GIT_URLS[@]}"; do
@@ -96,16 +102,16 @@ deploy_git() {
 }
 
 if ! run_task "正在优选国内外节点并${MODE_STR}" "65%" deploy_git; then
-  echo -e "\n  ${C_8}[!] 所有国内外节点均连接超时，请检查网络或切换代理后重试！${C_R}"
+  echo -e "\n  ${C_8}[!] 所有国内外节点均连接超时，请检查网络或切换代理后重试${C_R}"
   exit 1
 fi
-echo -e "      ${C_0}└─ 命中高速节点: ${C_4}$(cat /tmp/st_git_node 2>/dev/null || echo 未知节点)${C_R}"
+echo -e "      ${C_0}└─ 命中节点: ${C_4}$(cat /tmp/st_git_node 2>/dev/null || echo 未知节点)${C_R}"
 
 install_deps() {
   cd "$ST_TARGET" || return 1
   npm install --no-audit --no-fund
 }
-run_task "正在静默挂载酒馆 Node.js 核心依赖" "85%" install_deps
+run_task "正在静默安装核心依赖" "85%" install_deps
 
 fetch_panel() {
   local raw_urls=(
@@ -123,8 +129,8 @@ fetch_panel() {
   return 1
 }
 
-if ! run_task "正在拉取并配置美化终端面板" "100%" fetch_panel; then
-  echo -e "\n  ${C_8}[!] 终端面板下载失败，请确认仓库中已上传 start.sh！${C_R}"
+if ! run_task "正在拉取并配置终端面板" "100%" fetch_panel; then
+  echo -e "\n  ${C_8}[!] 终端面板下载失败，请确认仓库中已上传 start.sh${C_R}"
   exit 1
 fi
 
@@ -135,6 +141,6 @@ echo 'bash ~/start.sh' >> "$PREFIX/etc/bash.bashrc"
 rm -f ~/install.sh
 
 echo -e "${C_B}──────────────────────────────────────────────${C_R}"
-echo -e "  ${C_T}✧ 部署全部完成！即将进入 SillyTavern 终端...${C_R}"
+echo -e "  ${C_T}✧ 部署完成，即将进入终端面板${C_R}"
 sleep 1
 exec bash ~/start.sh
