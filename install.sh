@@ -32,7 +32,7 @@ run_task() {
   if [ $ret -eq 0 ]; then
     printf "\r  ${C_5}[✓]${C_R} ${C_2}%s${C_R} ${C_5}[%s]${C_R}          \n" "$msg" "$prog"
   else
-    printf "\r  ${C_8}[✗]${C_R} ${C_8}%s 异常 (日志: %s)${C_R}\n" "$msg" "$LOG_FILE"
+    printf "\r  ${C_8}[✗]${C_R} ${C_8}%s 异常${C_R}          \n" "$msg"
   fi
   return $ret
 }
@@ -54,7 +54,7 @@ check_env() {
 run_task "正在校准运行环境与核心组件" "20%" check_env
 
 select_npm() {
-  if curl -sI --connect-timeout 3 https://registry.npmmirror.com >/dev/null; then
+  if curl -fsSL --connect-timeout 4 https://registry.npmmirror.com >/dev/null 2>&1; then
     npm config set registry https://registry.npmmirror.com
     echo "国内镜像源" > /tmp/st_npm_node
   else
@@ -62,15 +62,15 @@ select_npm() {
     echo "官方直连源" > /tmp/st_npm_node
   fi
 }
-run_task "正在探测网络代理并优选依赖源" "40%" select_npm
+run_task "正在探测网络环境并优选依赖源" "40%" select_npm
 echo -e "      ${C_0}└─ 已挂载依赖源: ${C_4}$(cat /tmp/st_npm_node 2>/dev/null || echo 默认源)${C_R}"
 
 GIT_URLS=(
-  "https://ghfast.top/https://github.com/SillyTavern/SillyTavern.git"
-  "https://gh-proxy.com/https://github.com/SillyTavern/SillyTavern.git"
+  "https://github.com/SillyTavern/SillyTavern.git"
   "https://mirror.ghproxy.com/https://github.com/SillyTavern/SillyTavern.git"
   "https://ghproxy.net/https://github.com/SillyTavern/SillyTavern.git"
-  "https://github.com/SillyTavern/SillyTavern.git"
+  "https://gh-proxy.com/https://github.com/SillyTavern/SillyTavern.git"
+  "https://ghfast.top/https://github.com/SillyTavern/SillyTavern.git"
 )
 
 ST_TARGET="$HOME/SillyTavern"
@@ -82,17 +82,18 @@ deploy_git() {
     [ "$node_name" = "$url" ] && node_name="GitHub 官方直连"
     if [ -d "$ST_TARGET/.git" ]; then
       cd "$ST_TARGET" || return 1
-      local branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+      local branch
+      branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
       [ -z "$branch" ] || [ "$branch" = "HEAD" ] && branch="release"
       git remote set-url origin "$url"
-      if timeout 25 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 fetch --depth=25 origin "$branch"; then
+      if timeout 60 git -c http.sslVerify=false fetch --depth=25 origin "$branch"; then
         git reset --hard FETCH_HEAD
         echo "$node_name" > /tmp/st_git_node
         return 0
       fi
     else
       rm -rf "$ST_TARGET"
-      if timeout 45 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 clone --depth=1 "$url" "$ST_TARGET"; then
+      if timeout 90 git -c http.sslVerify=false clone --depth=1 "$url" "$ST_TARGET"; then
         echo "$node_name" > /tmp/st_git_node
         return 0
       fi
@@ -102,7 +103,8 @@ deploy_git() {
 }
 
 if ! run_task "正在优选国内外节点并${MODE_STR}" "65%" deploy_git; then
-  echo -e "\n  ${C_8}[!] 所有国内外节点均连接超时，请检查网络或切换代理后重试${C_R}"
+  echo -e "\n  ${C_8}[!] 仓库拉取失败，最近错误摘要：${C_R}"
+  tail -n 6 "$LOG_FILE" 2>/dev/null | sed 's/^/      /'
   exit 1
 fi
 echo -e "      ${C_0}└─ 命中节点: ${C_4}$(cat /tmp/st_git_node 2>/dev/null || echo 未知节点)${C_R}"
@@ -111,17 +113,20 @@ install_deps() {
   cd "$ST_TARGET" || return 1
   npm install --no-audit --no-fund
 }
-run_task "正在静默安装核心依赖" "85%" install_deps
+if ! run_task "正在静默安装核心依赖" "85%" install_deps; then
+  echo -e "\n  ${C_8}[!] 依赖安装失败，最近错误摘要：${C_R}"
+  tail -n 6 "$LOG_FILE" 2>/dev/null | sed 's/^/      /'
+fi
 
 fetch_panel() {
   local raw_urls=(
-    "https://ghfast.top/${REPO_RAW}/start.sh"
-    "https://gh-proxy.com/${REPO_RAW}/start.sh"
-    "https://mirror.ghproxy.com/${REPO_RAW}/start.sh"
     "${REPO_RAW}/start.sh"
+    "https://mirror.ghproxy.com/${REPO_RAW}/start.sh"
+    "https://gh-proxy.com/${REPO_RAW}/start.sh"
+    "https://ghfast.top/${REPO_RAW}/start.sh"
   )
   for u in "${raw_urls[@]}"; do
-    if curl -fsSL --connect-timeout 8 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
+    if curl -fsSL --connect-timeout 10 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
       chmod +x ~/start.sh
       return 0
     fi
