@@ -17,7 +17,7 @@ echo -e "  ${C_B}─────────────────────
 run_task() {
   local msg="$1" prog="$2"
   shift 2
-  "$@" >> "$LOG_FILE" 2>&1 &
+  "$@" >> "$LOG_FILE" 2>&1 < /dev/null &
   local pid=$!
   local spin=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
   local i=0 start_t=$(date +%s)
@@ -38,30 +38,68 @@ run_task() {
   return $ret
 }
 
-check_env() {
-  if command -v pkg >/dev/null 2>&1; then
-    for p in curl git nodejs tar procps; do
-      command -v "$p" >/dev/null 2>&1 || pkg install -y "$p"
-    done
-  else
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    apt-get upgrade -y -o Dpkg::Options::="--force-confold"
-    for p in curl git nodejs tar procps; do
-      command -v "$p" >/dev/null 2>&1 || apt-get install -y "$p"
-    done
-  fi
+select_termux_repo() {
+  local src_file="$PREFIX/etc/apt/sources.list"
+  [ ! -w "$src_file" ] && return 0
+
+  local mirrors=(
+    "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main|清华源 (TUNA)"
+    "https://mirrors.bfsu.edu.cn/termux/apt/termux-main|北外源 (BFSU)"
+    "https://mirrors.ustc.edu.cn/termux/apt/termux-main|中科大源 (USTC)"
+    "https://mirrors.aliyun.com/termux/apt/termux-main|阿里云源 (Aliyun)"
+    "https://packages-cf.termux.dev/apt/termux-main|官方全球节点 (CF)"
+    "https://packages.termux.dev/apt/termux-main|官方主源 (Termux)"
+  )
+
+  for entry in "${mirrors[@]}"; do
+    local url="${entry%%|*}"
+    local name="${entry##*|}"
+    if curl -fsSLI --connect-timeout 3 --max-time 5 "${url}/dists/stable/InRelease" >/dev/null 2>&1; then
+      echo "deb ${url} stable main" > "$src_file"
+      echo "$name" > "$TMP_DIR/st_apt_node"
+      return 0
+    fi
+  done
+  echo "保持默认源" > "$TMP_DIR/st_apt_node"
+  return 0
 }
-run_task "校准运行环境与核心组件" "20%" check_env
+
+check_env() {
+  export DEBIAN_FRONTEND=noninteractive
+  local missing=()
+  for p in curl git nodejs tar procps; do
+    command -v "$p" >/dev/null 2>&1 || missing+=("$p")
+  done
+
+  if [ ${#missing[@]} -eq 0 ]; then
+    echo "组件齐全 (已跳过更新)" > "$TMP_DIR/st_apt_node"
+    return 0
+  fi
+
+  select_termux_repo
+  apt-get update -y -o Acquire::http::Timeout="8" -o Acquire::https::Timeout="8"
+  apt-get install -y -o Dpkg::Options::="--force-confold" "${missing[@]}"
+}
+run_task "探针优选软件源并校准核心组件" "20%" check_env
+echo -e "      ${C_0}└─ 环境源: ${C_4}$(cat "$TMP_DIR/st_apt_node" 2>/dev/null || echo 默认源)${C_R}"
 
 select_npm() {
-  if curl -sI --connect-timeout 3 https://registry.npmmirror.com >/dev/null; then
-    npm config set registry https://registry.npmmirror.com
-    echo "国内镜像源" > "$TMP_DIR/st_npm_node"
-  else
-    npm config set registry https://registry.npmjs.org
-    echo "官方直连源" > "$TMP_DIR/st_npm_node"
-  fi
+  local npm_mirrors=(
+    "https://registry.npmmirror.com|国内镜像源 (npmmirror)"
+    "https://mirrors.cloud.tencent.com/npm/|腾讯云源 (Tencent)"
+    "https://registry.npmjs.org|官方直连源 (npmjs)"
+  )
+  for entry in "${npm_mirrors[@]}"; do
+    local url="${entry%%|*}"
+    local name="${entry##*|}"
+    if curl -fsSLI --connect-timeout 3 --max-time 5 "$url" >/dev/null 2>&1; then
+      npm config set registry "$url"
+      echo "$name" > "$TMP_DIR/st_npm_node"
+      return 0
+    fi
+  done
+  npm config set registry https://registry.npmmirror.com
+  echo "默认国内源" > "$TMP_DIR/st_npm_node"
 }
 run_task "探测网络并优选依赖源" "40%" select_npm
 echo -e "      ${C_0}└─ 依赖源: ${C_4}$(cat "$TMP_DIR/st_npm_node" 2>/dev/null || echo 默认源)${C_R}"
