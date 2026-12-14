@@ -141,9 +141,18 @@ run_task "同步节点列表" "45%" load_mirrors
 ST_TARGET="$HOME/SillyTavern"
 [ -d "$ST_TARGET/.git" ] && MODE_STR="更新酒馆" || MODE_STR="拉取酒馆"
 
+GIT_ERR_LOG="$TMP_DIR/st_git_err.log"
+
 probe_git_url() {
-  local url="$1"
-  curl -kfsSL --connect-timeout 2 --max-time 3 "${url}/info/refs?service=git-upload-pack" 2>/dev/null | head -c 64 | grep -q "git-upload-pack"
+  local url="$1" node_name="$2"
+  local code
+  code=$(curl -k -sS -L -o /dev/null -w "%{http_code}" --connect-timeout 5 --max-time 8 "${url}/info/refs?service=git-upload-pack" 2>>"$GIT_ERR_LOG")
+  if [ "$code" = "200" ]; then
+    return 0
+  else
+    echo "[$node_name] 探活失败 (HTTP $code)" >> "$GIT_ERR_LOG"
+    return 1
+  fi
 }
 
 try_git_url() {
@@ -153,22 +162,24 @@ try_git_url() {
     local branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
     [ -z "$branch" ] || [ "$branch" = "HEAD" ] && branch="release"
     git remote set-url origin "$url"
-    if timeout 60 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 fetch --depth=25 origin "$branch"; then
+    if timeout 90 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch --depth=25 origin "$branch" 2>>"$GIT_ERR_LOG"; then
       git reset --hard FETCH_HEAD
       echo "$node_name" > "$TMP_DIR/st_git_node"
       return 0
     fi
   else
     rm -rf "$ST_TARGET"
-    if timeout 60 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 clone --depth=1 "$url" "$ST_TARGET"; then
+    if timeout 120 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --depth=1 "$url" "$ST_TARGET" 2>>"$GIT_ERR_LOG"; then
       echo "$node_name" > "$TMP_DIR/st_git_node"
       return 0
     fi
   fi
+  echo "[$node_name] Git拉取中断" >> "$GIT_ERR_LOG"
   return 1
 }
 
 deploy_git() {
+  > "$GIT_ERR_LOG"
   while IFS= read -r line; do
     line=$(echo "$line" | tr -d '\r' | xargs)
     [ -z "$line" ] || [[ "$line" == \#* ]] && continue
@@ -181,15 +192,29 @@ deploy_git() {
       url="${prefix}https://github.com/SillyTavern/SillyTavern.git"
       node_name="${prefix%/}"
     fi
-    probe_git_url "$url" || continue
+    probe_git_url "$url" "$node_name" || continue
     try_git_url "$url" "$node_name" && return 0
   done < "$MIRROR_FILE"
   return 1
 }
 
+show_repair_hint() {
+  echo -e "\n  ${C_8}[!] 节点全部失败，真实报错记录:${C_R}"
+  tail -n 6 "$GIT_ERR_LOG" 2>/dev/null | sed 's/^/  /'
+  echo -e "\n  ${C_3}[修复建议]${C_R}"
+  if grep -qi "Could not resolve host" "$GIT_ERR_LOG"; then
+    echo -e "  ${C_0}• DNS解析失败：切换Wi-Fi/流量，或检查手机私人DNS设置${C_R}"
+  elif grep -qi "CANNOT LINK EXECUTABLE\|library.*not found" "$GIT_ERR_LOG"; then
+    echo -e "  ${C_0}• 底层库损坏：执行 pkg upgrade -y 修复后再重试${C_R}"
+  elif grep -qi "HTTP 000\|Timeout\|Connection reset" "$GIT_ERR_LOG"; then
+    echo -e "  ${C_0}• 网络被拦截或超时：开启梯子后在下方输入本地代理端口(如 http://127.0.0.1:7890)${C_R}"
+  else
+    echo -e "  ${C_0}• 镜像源临时限流：在下方输入可用代理端口，或更新仓库 mirrors.txt${C_R}"
+  fi
+}
+
 if ! run_task "${MODE_STR}仓库" "65%" deploy_git; then
-  echo -e "\n  ${C_8}[!] 节点全部失败，日志摘要:${C_R}"
-  tail -n 5 "$LOG_FILE" 2>/dev/null | sed 's/^/  /'
+  show_repair_hint
   echo -e "\n  ${C_3}输入临时镜像(https://xxx/)或代理(http://127.0.0.1:端口)，回车退出:${C_R}"
   read -p "  > " custom_in
   [ -z "$custom_in" ] && exit 1
