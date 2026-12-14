@@ -63,15 +63,10 @@ select_termux_repo() {
 
 check_and_heal_env() {
   export DEBIAN_FRONTEND=noninteractive
-  local missing=()
-  local need_heal=0
-
-  # 1. 检查组件是否存在
+  local missing=() need_heal=0
   for p in curl git nodejs tar procps; do
     command -v "$p" >/dev/null 2>&1 || missing+=("$p")
   done
-
-  # 2. 实际运行探活，捕获 libcrypto/libc++ 等动态库破损
   if [ ${#missing[@]} -eq 0 ]; then
     if ! git --version >/dev/null 2>&1 || ! node -v >/dev/null 2>&1 || ! curl --version >/dev/null 2>&1; then
       need_heal=1
@@ -79,22 +74,17 @@ check_and_heal_env() {
   else
     need_heal=1
   fi
-
   if [ $need_heal -eq 0 ]; then
     echo "组件健康 (跳过升级)" > "$TMP_DIR/st_apt_node"
     return 0
   fi
-
   select_termux_repo
   dpkg --configure -a || true
   apt-get update -y -o Acquire::http::Timeout="10" -o Acquire::https::Timeout="10"
-  # 全量升级底层库以彻底修复动态链接库不匹配
   apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
   if [ ${#missing[@]} -gt 0 ]; then
     apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" "${missing[@]}"
   fi
-
-  # 二次复检
   git --version >/dev/null 2>&1 && node -v >/dev/null 2>&1
 }
 
@@ -133,7 +123,7 @@ load_mirrors() {
     "${REPO_RAW}/mirrors.txt"
   )
   for u in "${raw_candidates[@]}"; do
-    if curl -fsSL --connect-timeout 6 --max-time 10 "$u" -o "$MIRROR_FILE" && grep -qE "http|DIRECT" "$MIRROR_FILE"; then
+    if curl -fsSL --connect-timeout 5 --max-time 8 "$u" -o "$MIRROR_FILE" && grep -qE "http|DIRECT" "$MIRROR_FILE"; then
       return 0
     fi
   done
@@ -154,6 +144,12 @@ run_task "同步最新镜像节点列表" "45%" load_mirrors
 ST_TARGET="$HOME/SillyTavern"
 [ -d "$ST_TARGET/.git" ] && MODE_STR="增量更新酒馆代码" || MODE_STR="全新拉取酒馆仓库"
 
+# 5秒极速探活 Git 协议接口，不通直接秒跳过
+probe_git_url() {
+  local url="$1"
+  curl -fsSL --connect-timeout 3 --max-time 5 "${url}/info/refs?service=git-upload-pack" 2>/dev/null | head -c 64 | grep -q "git-upload-pack"
+}
+
 try_git_url() {
   local url="$1" node_name="$2"
   if [ -d "$ST_TARGET/.git" ]; then
@@ -161,14 +157,14 @@ try_git_url() {
     local branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
     [ -z "$branch" ] || [ "$branch" = "HEAD" ] && branch="release"
     git remote set-url origin "$url"
-    if timeout 120 git -c http.sslVerify=false fetch --depth=25 origin "$branch"; then
+    if timeout 90 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=25 fetch --depth=25 origin "$branch"; then
       git reset --hard FETCH_HEAD
       echo "$node_name" > "$TMP_DIR/st_git_node"
       return 0
     fi
   else
     rm -rf "$ST_TARGET"
-    if timeout 180 git -c http.sslVerify=false clone --depth=1 "$url" "$ST_TARGET"; then
+    if timeout 150 git -c http.sslVerify=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=25 clone --depth=1 "$url" "$ST_TARGET"; then
       echo "$node_name" > "$TMP_DIR/st_git_node"
       return 0
     fi
@@ -189,13 +185,15 @@ deploy_git() {
       url="${prefix}https://github.com/SillyTavern/SillyTavern.git"
       node_name="${prefix%/}"
     fi
+    # 先探活，通过再克隆
+    probe_git_url "$url" || continue
     try_git_url "$url" "$node_name" && return 0
   done < "$MIRROR_FILE"
   return 1
 }
 
-if ! run_task "优选节点并${MODE_STR}" "65%" deploy_git; then
-  echo -e "\n  ${C_8}[!] 内置节点全部超时，最近错误摘要:${C_R}"
+if ! run_task "极速探活节点并${MODE_STR}" "65%" deploy_git; then
+  echo -e "\n  ${C_8}[!] 内置节点探活全部超时，最近错误摘要:${C_R}"
   tail -n 3 "$LOG_FILE" 2>/dev/null | sed 's/^/  /'
   echo -e "\n  ${C_3}可输入临时镜像前缀 (如 https://xxx/) 或本地代理 (如 http://127.0.0.1:7890)，直接回车退出:${C_R}"
   read -p "  > " custom_in
@@ -228,7 +226,7 @@ fetch_panel() {
     [ -z "$line" ] || [[ "$line" == \#* ]] && continue
     local u
     [ "$line" = "DIRECT" ] && u="${REPO_RAW}/start.sh" || u="${line%/}/${REPO_RAW}/start.sh"
-    if curl -fsSL --connect-timeout 8 --max-time 15 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
+    if curl -fsSL --connect-timeout 5 --max-time 10 "$u" -o ~/start.sh && grep -q "SillyTavern" ~/start.sh; then
       chmod +x ~/start.sh
       return 0
     fi
